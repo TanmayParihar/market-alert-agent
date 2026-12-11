@@ -1,6 +1,7 @@
 import type { AgentConfig, AlertCandidate, MacroEventRow, MacroEventRule, Severity } from '../types';
 import { formatIST, partsOf } from '../util/time';
 import { sanitize } from '../util/text';
+import { macroGoldImpact, severityFromImpact } from './gold';
 
 /** "0.3%" -> 0.3 ; "150K" -> 150 ; "1.2M" -> 1200 ; "-12.3B" -> -12300000 (K is the base unit). */
 export function parseNumber(s: string | null | undefined): number | null {
@@ -50,49 +51,66 @@ export function resultSeverity(s: Surprise, rateDecision: boolean): Severity {
   return 'MEDIUM';
 }
 
-export function buildHeadsUp(ev: MacroEventRow, rule: MacroEventRule | null, fixedHints: { hintHigher?: string; hintLower?: string } | null, nowMs: number): AlertCandidate {
+export interface EventMeta { hintHigher?: string; hintLower?: string; goldImpact?: number; goldSignHigher?: 1 | -1 | 0 }
+
+/** Gold impact of an event: config rule > fixed-event meta > a modest default (USD 45 %, others 15 %). */
+export function eventGoldBase(ev: MacroEventRow, rule: MacroEventRule | null, meta: EventMeta | null): { base: number; sign: 1 | -1 | 0 } {
+  const base = rule?.goldImpact ?? meta?.goldImpact ?? (ev.country === 'USD' ? 45 : 15);
+  const sign = rule?.goldSignHigher ?? meta?.goldSignHigher ?? 0;
+  return { base, sign };
+}
+
+function signHint(sign: 1 | -1 | 0): string {
+  if (sign === -1) return 'Higher than forecast → bearish for gold; lower → bullish for gold.';
+  if (sign === 1) return 'Higher than forecast → bullish for gold; lower → bearish for gold.';
+  return 'Expect volatility in gold around the release; direction depends on the details.';
+}
+
+export function buildHeadsUp(ev: MacroEventRow, rule: MacroEventRule | null, meta: EventMeta | null, nowMs: number): AlertCandidate {
   const when = Date.parse(ev.event_time);
   const mins = Math.max(0, Math.round((when - nowMs) / 60000));
   const label = rule?.label ?? ev.title;
-  const hh = rule?.hintHigher ?? fixedHints?.hintHigher;
-  const hl = rule?.hintLower ?? fixedHints?.hintLower;
-  const facts = [ev.forecast ? `forecast ${ev.forecast}` : null, ev.previous ? `previous ${ev.previous}` : null].filter(Boolean).join(', ');
+  const { base, sign } = eventGoldBase(ev, rule, meta);
+  const facts = [ev.forecast ? `forecast ${ev.forecast}` : null, ev.previous ? `previous ${ev.previous}` : null].filter(Boolean).join(' · ');
   return {
     dedupeKey: `macro:${ev.id}:headsup`,
     kind: 'macro',
-    severity: 'MEDIUM',
-    headline: `${label} due in ${mins} min`,
-    what: `${label} at ${formatIST(when, nowMs)}${facts ? ` (${facts})` : ''}.${ev.approx ? ' Date approximate - verify.' : ''}`,
-    impact: hh && hl ? `Hotter/stronger than forecast: ${hh}. Weaker/cooler: ${hl}.` : 'Expect volatility in USD, Gold, equities and BTC around the release.',
+    severity: severityFromImpact(base),
+    headline: `⏰ ${label} in ${mins} min (${formatIST(when, nowMs)})`,
+    what: `${label}${facts ? ` · ${facts}` : ''}.${ev.approx ? ' Date approximate - verify.' : ''}`,
+    impact: null,
     source: ev.source === 'config' ? 'Official schedule' : 'Economic calendar',
     sourceTime: when,
     assetIds: [],
+    gold: { impact: base, direction: 'unclear', reason: signHint(sign) },
     payload: { eventId: ev.id },
   };
 }
 
 export function buildResult(
-  ev: MacroEventRow, rule: MacroEventRule | null, actual: string, note: string | null, nowMs: number,
-  fixedHints: { hintHigher?: string; hintLower?: string } | null = null,
+  ev: MacroEventRow, rule: MacroEventRule | null, actual: string, note: string | null, nowMs: number, meta: EventMeta | null = null,
 ): AlertCandidate {
   const sigma = rule?.sigma ?? 0.25;
   const label = rule?.label ?? ev.title;
   const s = surprise(actual, ev.forecast, sigma);
-  const sev = resultSeverity(s, isRateDecision(label));
-  const hh = rule?.hintHigher ?? fixedHints?.hintHigher;
-  const hl = rule?.hintLower ?? fixedHints?.hintLower;
-  const verdict = s.direction === 'inline' ? 'in line' : s.direction === 'higher' ? 'above forecast' : s.direction === 'lower' ? 'below forecast' : 'vs forecast n/a';
-  const impact = s.direction === 'higher' ? hh : s.direction === 'lower' ? hl : null;
+  const { base, sign } = eventGoldBase(ev, rule, meta);
+  const g = macroGoldImpact(base, s.z, Math.sign(s.diff ?? 0), sign);
+  if (isRateDecision(label) && s.direction !== 'inline' && s.direction !== 'unknown') g.impact = Math.max(g.impact, base);
+  const hh = rule?.hintHigher ?? meta?.hintHigher;
+  const hl = rule?.hintLower ?? meta?.hintLower;
+  const verdict = s.direction === 'inline' ? 'in line with forecast' : s.direction === 'higher' ? 'ABOVE forecast' : s.direction === 'lower' ? 'BELOW forecast' : 'forecast n/a';
+  g.reason = (s.direction === 'higher' ? hh : s.direction === 'lower' ? hl : null) ?? (s.direction === 'inline' ? 'No surprise: limited effect expected on gold.' : signHint(sign));
   return {
     dedupeKey: `macro:${ev.id}:result`,
     kind: 'macro',
-    severity: sev,
+    severity: severityFromImpact(g.impact),
     headline: `${label}: ${actual}, ${verdict}`,
     what: `Actual ${actual} vs forecast ${ev.forecast ?? 'n/a'}${ev.previous ? ` (previous ${ev.previous})` : ''}.${note ? ' ' + sanitize(note, 160) : ''}`,
-    impact: impact ?? 'Result roughly in line: limited surprise, watch the first reaction in USD, Gold and index futures.',
-    source: note ? 'Official release / press (LLM-extracted)' : 'BLS',
+    impact: null,
+    source: note ? 'Official release / press (LLM-extracted)' : 'BLS (official)',
     sourceTime: nowMs,
     assetIds: [],
+    gold: g,
     payload: { eventId: ev.id, actual, forecast: ev.forecast, z: s.z },
   };
 }

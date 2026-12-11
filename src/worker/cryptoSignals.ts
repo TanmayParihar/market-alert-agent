@@ -3,11 +3,18 @@ import { decideCooldown } from '../core/cooldown';
 import { fetchBybitOiDrops, fetchOkxLiquidations, tierFor } from '../providers/crypto';
 import { errMsg } from '../util/http';
 import { emit, emitSuppressed, setKv, type Ctx } from './ctx';
+import { goldRoute } from '../core/gold';
 import { trackSource } from './health';
 
 const fmtUsd = (n: number) => (n >= 1e9 ? `$${(n / 1e9).toFixed(2)}B` : `$${(n / 1e6).toFixed(0)}M`);
 
+const SIZE: Record<Severity, number> = { LOW: 0.5, MEDIUM: 0.75, HIGH: 0.9, WORLD_ENDING: 1 };
+
 function gate(ctx: Ctx, key: 'liq' | 'oi', sev: Severity, cand: AlertCandidate): void {
+  // crypto liquidations barely move gold: weight 15, so only an extreme cascade reaches the digest and none is instant
+  cand.gold = { impact: Math.round(15 * SIZE[sev]), direction: 'unclear', reason: 'Crypto deleveraging: weak, indirect link to gold (risk sentiment only).' };
+  const route = goldRoute(cand.gold.impact, ctx.cfg);
+  if (route === 'ignore') return;
   const cd: Record<string, LastAlert> = { ...(ctx.kv.cd ?? {}) };
   const d = decideCooldown({
     severity: sev, window: 'level', pct: 0, nowMs: ctx.now, last: cd[key] ?? null, cooldownMin: ctx.cfg.cooldownMin, sigmaDaily: 1, extensionSigma: 1,
@@ -15,7 +22,7 @@ function gate(ctx: Ctx, key: 'liq' | 'oi', sev: Severity, cand: AlertCandidate):
   if (!d.allow) { emitSuppressed(ctx, cand, d.reason); return; }
   cd[key] = { severity: sev, at: ctx.now, pct: 0, window: 'level' };
   setKv(ctx, 'cd', cd);
-  emit(ctx, cand, 'pending');
+  emit(ctx, cand, route === 'instant' ? 'pending' : 'digest_pending', route === 'digest' ? `gold impact ${cand.gold.impact}%: collected for the digest` : null);
 }
 
 /** Large crypto liquidation events: OKX liquidation feed (USD) and Bybit open-interest collapse (cascade proxy). */

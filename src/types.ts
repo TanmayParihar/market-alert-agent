@@ -1,10 +1,18 @@
 // Shared types. Platform-neutral: runs in Cloudflare Workers and in Node (GitHub Actions / tests).
 
 export type Severity = 'LOW' | 'MEDIUM' | 'HIGH' | 'WORLD_ENDING';
-export type AssetClass = 'index' | 'vol' | 'commodity' | 'fx' | 'crypto' | 'crypto_total';
+export type AssetClass = 'index' | 'vol' | 'commodity' | 'fx' | 'yield' | 'crypto' | 'crypto_total';
 export type WindowId = 'm15' | 'h1' | 'session';
 export type AlertKind = 'price' | 'vol' | 'news' | 'macro' | 'crypto' | 'system' | 'digest' | 'test';
 export type AlertStatus = 'pending' | 'sent' | 'failed' | 'digest_pending' | 'digested' | 'suppressed';
+
+/** How much something is expected to move GOLD (0-100 %) and which way. The headline number of every alert. */
+export type GoldDirection = 'bullish' | 'bearish' | 'neutral' | 'unclear';
+export interface GoldImpact {
+  impact: number; // 0-100
+  direction: GoldDirection;
+  reason: string;
+}
 
 /** [epoch seconds, price] */
 export type Sample = [number, number];
@@ -35,6 +43,15 @@ export interface AssetDef {
   nse?: string;
   kraken?: { pair: string; key: string };
   coinbase?: string;
+  /** Swissquote public live quote, e.g. 'XAU/USD' (real-time spot) */
+  swissquote?: string;
+  /** gold-api.com symbol, e.g. 'XAU' (spot fallback) */
+  goldapi?: string;
+  /**
+   * Link to GOLD: weight = % gold impact of a big move in this asset (gold itself = 100);
+   * sign = +1 if this asset rising is bullish for gold, -1 if bearish, 0 if no reliable direction.
+   */
+  gold: { weight: number; sign: 1 | -1 | 0 };
   /** typical one-day standard deviation of the move, in % (drives every default threshold) */
   dailyVolPct: number;
   /** minutes the asset trades per day (scales daily vol to 15m / 1h windows) */
@@ -90,6 +107,10 @@ export interface MacroEventRule {
   resolver: MacroResolver;
   hintHigher: string;
   hintLower: string;
+  /** % impact on gold of this release (FOMC = 100) */
+  goldImpact: number;
+  /** +1 if a HIGHER-than-forecast number is bullish for gold, -1 if bearish, 0 if unclear */
+  goldSignHigher: 1 | -1 | 0;
   /** always heads-up, even if FF marks it Medium impact */
   watch?: boolean;
 }
@@ -107,9 +128,24 @@ export interface FixedEvent {
   resolver?: MacroResolver;
   hintHigher?: string;
   hintLower?: string;
+  goldImpact?: number;
+  goldSignHigher?: 1 | -1 | 0;
 }
 
 export interface AgentConfig {
+  /** Gold-impact routing (replaces LOW/MEDIUM/HIGH for what gets sent) */
+  gold: {
+    /** sent instantly at or above this % */
+    instantMin: number;
+    /** collected into the digest between digestMin and instantMin; below digestMin it is ignored */
+    digestMin: number;
+    /** WhatsApp + Telegram both (when WhatsApp is configured) at or above this % */
+    bothChannelsMin: number;
+    /** a single, unverified, non-official source cannot exceed this % until a second publisher carries the story */
+    singleSourceCap: number;
+    /** at most this many instant news alerts per hour below 70 % (70 %+ is never throttled) */
+    maxMidPerHour: number;
+  };
   timezone: string;
   assets: AssetDef[];
   windows: WindowCfg[];
@@ -210,11 +246,13 @@ export interface AlertCandidate {
   severity: Severity;
   headline: string;
   what: string;
-  impact: string;
+  impact: string | null;
   source: string;
   sourceTime: number; // epoch ms
   assetIds: string[];
   payload?: Record<string, unknown>;
+  /** gold impact shown on top of the message */
+  gold?: GoldImpact;
   /** system alerts: force both channels */
   forceBoth?: boolean;
   /** shown instead of the severity marker (e.g. SYSTEM) */

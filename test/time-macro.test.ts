@@ -92,18 +92,28 @@ describe('BLS actuals', () => {
 describe('macro alert messages', () => {
   const ev: MacroEventRow = { id: 'e1', source: 'faireconomy', title: 'CPI m/m', country: 'USD', impact: 'High', event_time: '2026-12-10T13:30:00.000Z', forecast: '0.3%', previous: '0.6%', actual: null, status: 'scheduled', watch: true, approx: false, resolver: null, attempts: 0, meta: {} };
   const rule = matchRule(config, 'CPI m/m', 'USD');
-  it('heads-up says what is due, when (IST), forecast and previous', () => {
+  it('heads-up: what is due, when (IST), forecast/previous, and the event\'s gold impact', () => {
     const c = buildHeadsUp(ev, rule, null, iso('2026-12-10T13:00:00Z'));
-    expect(c.headline).toBe('US CPI (m/m) due in 30 min');
-    expect(c.what).toContain('19:00 IST'); expect(c.what).toContain('forecast 0.3%'); expect(c.what).toContain('previous 0.6%');
-    expect(c.severity).toBe('MEDIUM');
+    expect(c.headline).toBe('⏰ US CPI (m/m) in 30 min (19:00 IST)');
+    expect(c.what).toContain('forecast 0.3%'); expect(c.what).toContain('previous 0.6%');
+    expect(c.gold).toMatchObject({ impact: 90, direction: 'unclear' });
+    expect(c.gold!.reason).toMatch(/Higher than forecast → bearish for gold/);
   });
-  it('result compares actual vs expected and adds the directional hint', () => {
+  it('result: actual vs expected, a big surprise keeps the full gold impact with a direction', () => {
     const c = buildResult(ev, rule, '0.5%', null, iso('2026-12-10T13:31:00Z'));
-    expect(c.headline).toContain('0.5%'); expect(c.headline).toContain('above forecast');
-    expect(c.severity).toBe('HIGH');
+    expect(c.headline).toBe('US CPI (m/m): 0.5%, ABOVE forecast');
     expect(c.what).toContain('forecast 0.3%');
-    expect(c.impact).toMatch(/hot inflation/);
+    expect(c.gold).toMatchObject({ impact: 90, direction: 'bearish' });
+    expect(c.gold!.reason).toMatch(/gold DOWN|Gold, Nasdaq/);
+  });
+  it('result in line with forecast: lower gold impact, neutral', () => {
+    const c = buildResult(ev, rule, '0.3%', null, iso('2026-12-10T13:31:00Z'));
+    expect(c.gold).toMatchObject({ impact: 54, direction: 'neutral' });
+  });
+  it('FOMC (fixed event meta) is 100% and a dovish surprise is bullish', () => {
+    const fomc = { ...ev, title: 'Fed rate decision (FOMC)', forecast: '4.50%' };
+    const c = buildResult(fomc, null, '4.25%', 'cut 25 bp', iso('2026-12-10T19:01:00Z'), { goldImpact: 100, goldSignHigher: -1 });
+    expect(c.gold).toMatchObject({ impact: 100, direction: 'bullish' });
   });
 });
 

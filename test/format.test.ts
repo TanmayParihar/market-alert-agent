@@ -3,32 +3,52 @@ import { formatAlert, mergeAlerts, splitText, type Msgable } from '../src/core/f
 import { truncateWords, sanitize } from '../src/util/text';
 import { formatIST } from '../src/util/time';
 import { SEVERITIES } from '../src/core/severity';
+import { impactBar } from '../src/core/gold';
 
 const NOW = Date.parse('2026-11-13T09:02:00Z'); // 14:32 IST
 const alert = (severity: Msgable['severity'], headline = 'Test headline', extra: Partial<Msgable> = {}): Msgable => ({
   severity, headline, what: 'Something happened: key number 3.2%.', impact: 'GOLD ↑ (likely direction)', source: 'Reuters', sourceTime: NOW, ...extra,
 });
 
-describe('message format', () => {
-  it('has the four required parts and shows IST time', () => {
-    const t = formatAlert(alert('HIGH', 'Fed cuts rates 50bp in surprise move'), NOW);
-    const lines = t.split('\n');
-    expect(lines[0]).toBe('🔴 HIGH: Fed cuts rates 50bp in surprise move');
-    expect(lines[1]).toMatch(/^What: /);
-    expect(lines[2]).toMatch(/^Impact \(info only, not advice\): /);
-    expect(lines[3]).toBe('Src: Reuters · 14:32 IST');
+describe('message format (gold impact on top)', () => {
+  const fed = alert('HIGH', 'Fed cuts rates 50bp in surprise move, the first emergency cut since March 2020', {
+    kind: 'news', what: 'Fed cut 50 bp between meetings; S&P futures +2.1%.', impact: 'Also moves: Dollar ↓ · US 10Y yield ↓',
+    gold: { impact: 95, direction: 'bullish', reason: 'Lower real yields and a weaker dollar support gold.' }, sourceTime: NOW - 2 * 60_000,
   });
 
-  it('headline is at most 12 words', () => {
-    const long = 'one two three four five six seven eight nine ten eleven twelve thirteen fourteen';
-    expect(truncateWords(long, 12).replace('…', '').trim().split(/\s+/)).toHaveLength(12);
-    expect(formatAlert(alert('MEDIUM', long), NOW).split('\n')[0].split(/\s+/).length).toBeLessThanOrEqual(15);
+  it('Telegram: bold gold line first, full headline, bar, then what / why / related / time', () => {
+    const lines = formatAlert(fed, NOW, 'telegram').split('\n');
+    expect(lines[0]).toBe('<b>🟢 GOLD BULLISH ▲ · 95% IMPACT</b>');
+    expect(lines[1]).toBe('Fed cuts rates 50bp in surprise move, the first emergency cut since March 2020'); // never cut short
+    expect(lines[2]).toBe('▰▰▰▰▰▰▰▰▰▰');
+    expect(lines[4]).toBe('📰 Fed cut 50 bp between meetings; S&amp;P futures +2.1%.');
+    expect(lines[5]).toBe('💡 Lower real yields and a weaker dollar support gold.');
+    expect(lines[6]).toBe('📊 Also moves: Dollar ↓ · US 10Y yield ↓');
+    expect(lines[7]).toBe('🕒 14:30 IST · Reuters · ⏱ 2 min after publication');
   });
 
-  it('each severity has its own marker; system alerts use their own', () => {
-    const marks = SEVERITIES.map((s) => formatAlert(alert(s), NOW).split(' ')[0]);
-    expect(new Set(marks).size).toBe(4);
-    expect(formatAlert(alert('MEDIUM', 'x', { marker: '⚙️ SYSTEM' }), NOW).startsWith('⚙️ SYSTEM: x')).toBe(true);
+  it('no LOW / MEDIUM / HIGH / WORLD-ENDING labels anywhere', () => {
+    for (const sev of SEVERITIES) {
+      const t = formatAlert({ ...fed, severity: sev }, NOW, 'telegram');
+      expect(t).not.toMatch(/\b(LOW|MEDIUM|HIGH|WORLD-ENDING)\b/);
+    }
+  });
+
+  it('each gold direction has its own marker and word', () => {
+    const dirs = ['bullish', 'bearish', 'neutral', 'unclear'] as const;
+    const first = dirs.map((d) => formatAlert({ ...fed, gold: { impact: 50, direction: d, reason: '' } }, NOW).split('\n')[0]);
+    expect(first).toEqual(['*🟢 GOLD BULLISH ▲ · 50% IMPACT*', '*🔴 GOLD BEARISH ▼ · 50% IMPACT*', '*⚪ GOLD NEUTRAL • · 50% IMPACT*', '*🟡 GOLD DIRECTION UNCLEAR ↕ · 50% IMPACT*']);
+  });
+
+  it('escapes HTML in untrusted text so Telegram never rejects the markup', () => {
+    const t = formatAlert(alert('LOW', 'A <script> & B', { gold: { impact: 20, direction: 'unclear', reason: '' } }), NOW, 'telegram');
+    expect(t).toContain('A &lt;script&gt; &amp; B');
+  });
+
+  it('price alerts say "live"; system alerts keep their own marker', () => {
+    const p = formatAlert(alert('HIGH', 'Gold fell 0.6% in 15 min', { kind: 'price', sourceTime: NOW - 20_000, gold: { impact: 100, direction: 'bearish', reason: 'Gold itself is moving.' } }), NOW);
+    expect(p).toContain('⏱ live');
+    expect(formatAlert(alert('MEDIUM', 'x', { marker: '⚙️ SYSTEM' }), NOW).startsWith('*⚙️ SYSTEM: x*')).toBe(true);
   });
 
   it('shows the date when the source time is not today (IST)', () => {
@@ -36,10 +56,17 @@ describe('message format', () => {
     expect(formatIST(NOW, NOW)).toBe('14:32 IST');
   });
 
+  it('impact bar and words helpers', () => {
+    expect(impactBar(0)).toBe('▱▱▱▱▱▱▱▱▱▱');
+    expect(impactBar(45)).toBe('▰▰▰▰▰▱▱▱▱▱');
+    expect(truncateWords('one two three', 12)).toBe('one two three');
+  });
+
   it('sanitises untrusted text (urls, markup, control chars)', () => {
     expect(sanitize('Hello <b>world</b> http://evil.example/x \u0007 &amp; more')).toBe('Hello world & more');
   });
 });
+
 
 describe('merging alerts that fire in the same minute', () => {
   it('puts everything into one message when it fits, highest severity first', () => {

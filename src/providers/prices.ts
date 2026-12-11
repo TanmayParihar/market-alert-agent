@@ -1,7 +1,7 @@
 import type { AgentConfig, AssetDef, Snapshot } from '../types';
 import { errMsg, type ReqOpts } from '../util/http';
 import { IST, isWeekday, localMinutes } from '../util/time';
-import { fetchCnbc, fetchCoinbase, fetchKraken, fetchNse, fetchTotalCap, fetchYahoo } from './quotes';
+import { fetchCnbc, fetchCoinbase, fetchGoldApi, fetchKraken, fetchNse, fetchSwissquote, fetchTotalCap, fetchYahoo } from './quotes';
 
 export interface SourceStatus { ok: boolean; err?: string }
 export interface PriceResult {
@@ -48,14 +48,18 @@ export async function fetchPrices(
   const m = localMinutes(nowMs, IST);
   const indiaOpen = isWeekday(nowMs, IST) && m >= 9 * 60 && m <= 15 * 60 + 45;
   const nseWant = indiaOpen || opts.probeAll ? spot.filter((a) => !!a.nse) : [];
-  const [y, c, n] = await Promise.all([
-    run('yahoo', () => fetchYahoo(spot, nowSec, o), spot),
+  const yahooWant = spot.filter((a) => !!a.yahoo);
+  const swissWant = spot.filter((a) => !!a.swissquote);
+  const [y, c, n, sq] = await Promise.all([
+    run('yahoo', () => fetchYahoo(yahooWant, nowSec, o), yahooWant),
     run('cnbc', () => fetchCnbc(cnbcWant, o), cnbcWant),
     run('nse', () => fetchNse(nseWant, nowSec, o), nseWant),
+    run('swissquote', () => fetchSwissquote(swissWant, o), swissWant), // real-time spot gold/silver
   ]);
-  for (const a of spot) snaps.set(a.id, pickFreshest(y.get(a.id), c.get(a.id), n.get(a.id))!);
+  for (const a of spot) snaps.set(a.id, pickFreshest(y.get(a.id), c.get(a.id), n.get(a.id), sq.get(a.id))!);
   for (const a of spot) if (!snaps.get(a.id)) snaps.delete(a.id);
 
+  take(await run('goldapi', () => fetchGoldApi(gaps((a) => !!a.goldapi), nowSec, o), gaps((a) => !!a.goldapi)));
   take(await run('kraken', () => fetchKraken(gaps((a) => !!a.kraken), nowSec, o), gaps((a) => !!a.kraken)));
   take(await run('coinbase', () => fetchCoinbase(gaps((a) => !!a.coinbase), nowSec, o), gaps((a) => !!a.coinbase)));
 
@@ -74,8 +78,8 @@ export async function fetchPrices(
 }
 
 /** Freshest timestamp wins; ties go to the first (Yahoo, which carries the 5-minute history). History and previous close are kept from any. */
-export function pickFreshest(yahoo?: Snapshot, cnbc?: Snapshot, nse?: Snapshot): Snapshot | undefined {
-  const cands = [yahoo, cnbc, nse].filter(Boolean) as Snapshot[];
+export function pickFreshest(yahoo?: Snapshot, ...others: Array<Snapshot | undefined>): Snapshot | undefined {
+  const cands = [yahoo, ...others].filter(Boolean) as Snapshot[];
   if (!cands.length) return undefined;
   let best = cands[0];
   for (const c of cands.slice(1)) if (c.ts > best.ts) best = c;
@@ -92,6 +96,8 @@ export async function fetchSecondary(asset: AssetDef, primarySource: string, now
   if (primarySource !== 'NSE India' && asset.nse) attempts.push(() => fetchNse([asset], nowSec, o));
   if (primarySource !== 'Kraken' && asset.kraken) attempts.push(() => fetchKraken([asset], nowSec, o));
   if (primarySource !== 'Yahoo Finance' && asset.yahoo) attempts.push(() => fetchYahoo([asset], nowSec, o));
+  if (primarySource !== 'Swissquote (live)' && asset.swissquote) attempts.push(() => fetchSwissquote([asset], o));
+  if (asset.goldapi) attempts.push(() => fetchGoldApi([asset], nowSec, o));
   if (asset.cls === 'crypto_total') attempts.push(async () => new Map([[asset.id, await fetchTotalCap(asset, nowSec, o)]]));
   for (const a of attempts) {
     try {
@@ -103,8 +109,10 @@ export async function fetchSecondary(asset: AssetDef, primarySource: string, now
 }
 
 /** Do two independent sources agree that a big session move happened? */
-export function confirms(primaryPct: number, secondary: Snapshot): boolean {
-  if (!secondary.prevClose) return true; // cannot judge: do not block
-  const sec = ((secondary.price - secondary.prevClose) / secondary.prevClose) * 100;
+export function confirms(primaryPct: number, secondary: Snapshot, primaryPrevClose: number | null = null): boolean {
+  // live spot feeds (Swissquote, gold-api) have no previous close: measure them against the primary's
+  const ref = secondary.prevClose ?? primaryPrevClose;
+  if (!ref) return true; // cannot judge: do not block
+  const sec = ((secondary.price - ref) / ref) * 100;
   return Math.sign(sec) === Math.sign(primaryPct) && Math.abs(sec) >= Math.abs(primaryPct) * 0.5;
 }

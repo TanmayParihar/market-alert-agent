@@ -39,7 +39,7 @@ export function toRow(c: AlertCandidate, status: AlertStatus, reason: string | n
     source: c.source,
     source_time: new Date(c.sourceTime).toISOString(),
     asset_ids: c.assetIds,
-    payload: { ...(c.payload ?? {}), ...(c.forceBoth ? { forceBoth: true } : {}), ...(c.marker ? { marker: c.marker } : {}) },
+    payload: { ...(c.payload ?? {}), ...(c.gold ? { gold: c.gold } : {}), ...(c.forceBoth ? { forceBoth: true } : {}), ...(c.marker ? { marker: c.marker } : {}) },
   };
 }
 

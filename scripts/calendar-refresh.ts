@@ -59,7 +59,7 @@ for (const f of config.macro.fixedEvents) {
   rows.push({
     id: `cfg:${hash(`${f.title}|${f.date}`)}`, source: 'config', title: f.title, country: f.country, impact: f.impact,
     event_time: new Date(t).toISOString(), forecast: f.forecast ?? null, previous: null, actual: null, status: 'scheduled',
-    watch: true, approx: !!f.approx, resolver: f.resolver ?? null, attempts: 0, meta: { hintHigher: f.hintHigher, hintLower: f.hintLower },
+    watch: true, approx: !!f.approx, resolver: f.resolver ?? null, attempts: 0, meta: { hintHigher: f.hintHigher, hintLower: f.hintLower, goldImpact: f.goldImpact, goldSignHigher: f.goldSignHigher },
   });
 }
 

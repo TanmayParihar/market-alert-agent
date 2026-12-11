@@ -4,9 +4,10 @@ import { deliver, type DeliverItem, type WaState } from '../src/notify/router';
 import { ENV, mkFetch, noSleep, TG, tgOk, textOf, WA, waOk } from './helpers';
 
 const NOW = Date.parse('2026-11-13T09:02:00Z');
+const GI = { LOW: 20, MEDIUM: 50, HIGH: 75, WORLD_ENDING: 95 } as const;
 const item = (id: string, severity: DeliverItem['severity'], extra: Partial<DeliverItem> = {}): DeliverItem => ({
   id, severity, ...extra,
-  msg: { severity, headline: `headline ${id}`, what: 'what', impact: 'impact', source: 'src', sourceTime: NOW },
+  msg: { severity, headline: `headline ${id}`, what: 'what', impact: 'impact', source: 'src', sourceTime: NOW, gold: { impact: GI[severity], direction: 'bullish', reason: 'why' } },
 });
 const run = (items: DeliverItem[], routes: Parameters<typeof mkFetch>[0], wa: WaState = { fails: 0, down: false }) => {
   const f = mkFetch(routes);
@@ -44,7 +45,7 @@ describe('delivery: WhatsApp primary, Telegram failover', () => {
     expect(r.outcomes[0]).toMatchObject({ status: 'sent', channels: ['whatsapp'] });
   });
 
-  it('HIGH and WORLD-ENDING always go to BOTH channels, without waiting for a failure', async () => {
+  it('gold impact >= 70% always goes to BOTH channels, without waiting for a failure', async () => {
     for (const sev of ['HIGH', 'WORLD_ENDING'] as const) {
       const { r, f } = await run([item('a', sev)], [[WA, waOk], [TG, tgOk]]);
       expect(f.count(WA)).toBe(1); expect(f.count(TG)).toBe(1);
@@ -64,10 +65,15 @@ describe('delivery: WhatsApp primary, Telegram failover', () => {
     expect((await run([item('a', 'MEDIUM', { priorAttempts: 11 })], down)).r.outcomes[0].status).toBe('failed');
   });
 
-  it('merges same-minute alerts into ONE WhatsApp message', async () => {
-    const { r, f } = await run([item('a', 'MEDIUM'), item('b', 'MEDIUM'), item('c', 'MEDIUM')], [[WA, waOk], [TG, tgOk]]);
-    expect(f.count(WA)).toBe(1);
-    expect(textOf(f.calls[0])).toContain('3 alerts');
+  it('sends ONE message per alert (no merged blocks), highest gold impact first', async () => {
+    const low = item('a', 'MEDIUM'); low.msg.gold!.impact = 41;
+    const mid = item('b', 'MEDIUM'); mid.msg.gold!.impact = 60;
+    const top = item('c', 'MEDIUM'); top.msg.gold!.impact = 65;
+    const { r, f } = await run([low, mid, top], [[WA, waOk], [TG, tgOk]]);
+    expect(f.count(WA)).toBe(3);
+    const texts = f.calls.filter((c) => WA.test(c.url)).map(textOf);
+    expect(texts[0]).toContain('65% IMPACT'); expect(texts[1]).toContain('60% IMPACT'); expect(texts[2]).toContain('41% IMPACT');
+    expect(texts.every((t) => !t.includes('alerts ·'))).toBe(true);
     expect(r.outcomes.every((o) => o.status === 'sent')).toBe(true);
   });
 
@@ -120,10 +126,11 @@ describe('Telegram-only mode (WhatsApp not configured, e.g. CallMeBot bot full)'
   it('never touches WhatsApp and adds no failover prefix or down notices', async () => {
     const { r, f } = await runNoWa([item('a', 'MEDIUM'), item('b', 'HIGH'), item('c', 'WORLD_ENDING')]);
     expect(f.count(WA)).toBe(0);
-    expect(f.count(TG)).toBe(1); // merged into one message
+    expect(f.count(TG)).toBe(3); // one message each
     const text = textOf(f.calls[0]);
     expect(text).not.toContain('WhatsApp');
-    expect(text).toContain('3 alerts');
+    expect(text.startsWith('<b>🟢 GOLD BULLISH ▲ · 95% IMPACT</b>')).toBe(true); // highest first, bold (HTML)
+    expect(JSON.parse(f.calls[0].body!).parse_mode).toBe('HTML');
     expect(r.outcomes.every((o) => o.status === 'sent' && o.channels.join() === 'telegram')).toBe(true);
     expect(r.waChanged).toBe(false);
     expect(r.wa).toEqual({ fails: 0, down: false });

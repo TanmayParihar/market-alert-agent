@@ -65,21 +65,34 @@ export async function sendWhatsApp(env: Env, text: string, cfg: AgentConfig, io:
   }, cfg.channels.retries);
 }
 
-/** Telegram Bot API (official, free). */
-export async function sendTelegram(env: Env, text: string, cfg: AgentConfig, io: ChannelIO): Promise<SendResult> {
+/** Telegram Bot API (official, free). html=true sends parse_mode HTML (bold gold line); falls back to plain text if rejected. */
+export async function sendTelegram(env: Env, text: string, cfg: AgentConfig, io: ChannelIO, opts: { html?: boolean } = {}): Promise<SendResult> {
   if (io.dryRun) {
     (io.log ?? console.log)(`\n[DRY-RUN telegram]\n${text}\n`);
     return { ok: true, attempts: [{ channel: 'telegram', ok: true, at: new Date().toISOString(), attempt: 1, detail: 'dry-run' }] };
   }
+  let html = !!opts.html;
   return withRetry('telegram', cfg, io, async () => {
     if (!env.TELEGRAM_BOT_TOKEN || !env.TELEGRAM_CHAT_ID) throw new Error('Telegram secrets missing');
-    const { text: body } = await request(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendMessage`, {
-      fetch: io.fetch, budget: io.budget, priority: true, timeoutMs: cfg.channels.timeoutMs, method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ chat_id: env.TELEGRAM_CHAT_ID, text: text.slice(0, 4000), disable_web_page_preview: true }),
-    });
-    const j = JSON.parse(body);
-    if (!j.ok) throw new Error(`Telegram: ${j.description ?? 'not ok'}`);
-    return `message_id ${j.result?.message_id}`;
-  }, 2);
+    const payload: Record<string, unknown> = { chat_id: env.TELEGRAM_CHAT_ID, text: (html ? text : stripHtml(text)).slice(0, 4000), disable_web_page_preview: true };
+    if (html) payload.parse_mode = 'HTML';
+    try {
+      const { text: body } = await request(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendMessage`, {
+        fetch: io.fetch, budget: io.budget, priority: true, timeoutMs: cfg.channels.timeoutMs, method: 'POST',
+        headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload),
+      });
+      const j = JSON.parse(body);
+      if (!j.ok) throw new Error(`Telegram: ${j.description ?? 'not ok'}`);
+      return `message_id ${j.result?.message_id}`;
+    } catch (e) {
+      // a markup problem must never cost an alert: next attempt goes as plain text
+      if (html && /can't parse|parse entities|Bad Request/i.test(String((e as any)?.body ?? (e as Error).message))) html = false;
+      throw e;
+    }
+  }, 3);
+}
+
+/** <b>x</b> -> x and &amp; -> & (plain-text fallback) */
+export function stripHtml(s: string): string {
+  return s.replace(/<\/?b>/g, '').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
 }

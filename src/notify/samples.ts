@@ -1,39 +1,35 @@
-import type { AgentConfig, Env, Severity } from '../types';
-import { EMOJI, LABEL, SEVERITIES } from '../core/severity';
-import { formatAlert } from '../core/format';
+import type { AgentConfig, Env, GoldImpact } from '../types';
+import { formatAlert, type Msgable } from '../core/format';
 import { sendTelegram, sendWhatsApp, waConfigured, type ChannelIO } from './channels';
 
-const SAMPLE: Record<Severity, { headline: string; what: string; impact: string }> = {
-  LOW: { headline: 'Sample: gold up 0.6% in an hour', what: 'Gold at 3,912.40 (+0.62% in 1h). Routine move: this kind of alert only appears in the digest.', impact: 'GOLD ↑, SILVER ↑ (likely direction)' },
-  MEDIUM: { headline: 'Sample: Nasdaq down 2.6% on the day', what: 'Nasdaq at 24,810 (-2.61% vs prev close 25,466). 15m -0.4%, 1h -1.1%.', impact: 'NDX weakness → S&P/BTC lower, VIX higher' },
-  HIGH: { headline: 'Sample: Fed delivers surprise emergency cut', what: 'Fed cut rates 50 bp between meetings; S&P futures +2.1%, USD falling.', impact: 'GOLD ↑, BTC ↑, USDINR ↓, SPX ↑ (likely direction)' },
-  WORLD_ENDING: { headline: 'Sample: Major exchange halts all withdrawals', what: 'Top-tier exchange suspended withdrawals; BTC -9% in 15 min, liquidations accelerating.', impact: 'BTC, ETH, SOL ↓ sharply; Gold, VIX ↑ (likely direction)' },
-};
+/** Four samples spanning the gold-impact scale (FOMC 100 % ... CEO change ~0 %). Clearly marked as tests. */
+const SAMPLES: Array<{ msg: Omit<Msgable, 'sourceTime'>; label: string }> = [
+  { label: '100% FOMC', msg: { severity: 'WORLD_ENDING', kind: 'macro', headline: 'TEST · Fed rate decision: 4.25%, BELOW forecast (cut 25 bp)',
+    what: 'Actual 4.25% vs forecast 4.50% (previous 4.50%).', impact: null, source: 'TEST (not a real event)',
+    gold: { impact: 100, direction: 'bullish', reason: 'More dovish than expected: USD and real yields down, gold UP.' } } },
+  { label: '90% US CPI', msg: { severity: 'WORLD_ENDING', kind: 'macro', headline: 'TEST · US CPI (m/m): 0.5%, ABOVE forecast',
+    what: 'Actual 0.5% vs forecast 0.3% (previous 0.3%).', impact: 'Also moves: Dollar ↑ · US 10Y yield ↑ · S&P 500 ↓', source: 'TEST (not a real event)',
+    gold: { impact: 90, direction: 'bearish', reason: 'Hot inflation: fewer Fed cuts priced, USD and yields up, gold DOWN.' } } },
+  { label: '100% gold price', msg: { severity: 'HIGH', kind: 'price', headline: 'TEST · Gold (spot XAU/USD) fell 0.62% in 15 min to $3,661.20',
+    what: 'Gold (spot XAU/USD) $3,661.20 · 15m -0.62% · 1h -0.80% · day -1.10%.', impact: null, source: 'TEST (not a real event)',
+    gold: { impact: 100, direction: 'bearish', reason: 'Gold itself is moving.' } } },
+  { label: '2% CEO change', msg: { severity: 'LOW', kind: 'news', headline: 'TEST · Tech giant appoints new CEO',
+    what: 'A large technology company named a new chief executive.', impact: null, source: 'TEST (not a real event)',
+    gold: { impact: 2, direction: 'neutral', reason: 'Company-specific news: no link to gold. (In real use this would NOT be sent.)' } } },
+];
 
-/**
- * Sends one sample alert of each severity through the REAL delivery rules (WhatsApp, Telegram failover, both-channel
- * rule for HIGH/WORLD-ENDING). Samples are spaced out so channel rate limits are respected.
- */
-export async function sendSamples(env: Env, cfg: AgentConfig, opts: { dryRun?: boolean; log?: (s: string) => void; only?: Severity[]; gapMs?: number } = {}) {
+export async function sendSamples(env: Env, cfg: AgentConfig, opts: { dryRun?: boolean; log?: (s: string) => void; gapMs?: number } = {}) {
   const io: ChannelIO = { dryRun: opts.dryRun, log: opts.log };
-  const gap = opts.gapMs ?? 2500;
-  const results: Array<{ severity: string; whatsapp?: boolean; telegram?: boolean }> = [];
+  const results: Array<{ sample: string; whatsapp?: boolean; telegram?: boolean }> = [];
   const now = Date.now();
-  for (const sev of opts.only ?? SEVERITIES) {
-    if (results.length) await new Promise((r) => setTimeout(r, gap));
-    const s = SAMPLE[sev];
-    const text = formatAlert({ severity: sev, headline: s.headline, what: s.what, impact: s.impact, source: 'TEST (not a real event)', sourceTime: now }, now);
-    const both = sev === 'HIGH' || sev === 'WORLD_ENDING';
-    if (!waConfigured(env, io)) {
-      const tgOnly = (await sendTelegram(env, text, cfg, io)).ok;
-      results.push({ severity: `${EMOJI[sev]} ${LABEL[sev]}`, whatsapp: undefined, telegram: tgOnly });
-      continue;
-    }
-    const wa = await sendWhatsApp(env, text, cfg, io);
-    let tg: boolean | undefined;
-    if (both) tg = (await sendTelegram(env, text, cfg, io)).ok;
-    else if (!wa.ok) tg = (await sendTelegram(env, '⚠️ WhatsApp delivery failed - sent via Telegram\n\n' + text, cfg, io)).ok;
-    results.push({ severity: `${EMOJI[sev]} ${LABEL[sev]}`, whatsapp: wa.ok, telegram: tg });
+  for (const s of SAMPLES) {
+    if (results.length) await new Promise((r) => setTimeout(r, opts.gapMs ?? 1500));
+    const msg: Msgable = { ...s.msg, sourceTime: now };
+    const tg = (await sendTelegram(env, formatAlert(msg, now, 'telegram'), cfg, io, { html: true })).ok;
+    const wa = waConfigured(env, io) ? (await sendWhatsApp(env, formatAlert(msg, now, 'text'), cfg, io)).ok : undefined;
+    results.push({ sample: s.label, telegram: tg, whatsapp: wa });
   }
   return results;
 }
+
+export type { GoldImpact };

@@ -39,7 +39,7 @@ for (const kind of kinds) {
 
   const pr = await fetchPrices(config, now, { budget: new Budget(60, 0), timeoutMs: 10_000 }, { totalDue: true });
   console.log(`[${kind}] prices: ${pr.snaps.size} assets, missing: ${pr.missing.join(',') || 'none'}, sources:`, JSON.stringify(pr.status));
-  const low = await store.query<any>('alerts?select=id,created_at,headline,kind,asset_ids&status=eq.digest_pending&order=created_at.desc&limit=100');
+  const low = await store.query<any>('alerts?select=id,created_at,headline,kind,asset_ids,payload&status=eq.digest_pending&order=created_at.desc&limit=100');
   const until = new Date(now + 24 * 3600_000).toISOString();
   const events = (await store.query<MacroEventRow>(`macro_events?select=*&event_time=gte.${new Date(now).toISOString()}&event_time=lte.${until}&order=event_time.asc&limit=50`));
 

@@ -2,6 +2,7 @@ import type { AgentConfig, AlertCandidate, AssetDef, AssetState, Sample, Severit
 import { mergeSamples, pctChange, refPrice } from './samples';
 import { evaluateMoves } from './thresholds';
 import { rank } from './severity';
+import { priceGoldImpact } from './gold';
 
 export interface PriceHit {
   severity: Severity;
@@ -85,32 +86,40 @@ export function fmtNum(n: number): string {
 }
 export const fmtPct = (p: number): string => `${p >= 0 ? '+' : ''}${p.toFixed(Math.abs(p) >= 10 ? 1 : 2)}%`;
 
+const WIN_TEXT: Record<string, string> = { m15: 'in 15 min', h1: 'in 1 hour', session: 'today' };
+
 export function buildPriceCandidate(asset: AssetDef, snap: Snapshot, ev: PriceEval, hit: PriceHit, nowMs: number, confirmNote = ''): AlertCandidate {
-  const dir = hit.pct >= 0 ? 'up' : 'down';
-  const mag = Math.abs(hit.pct).toFixed(Math.abs(hit.pct) >= 10 ? 1 : 2);
+  const m = ev.moves;
+  const isYield = asset.cls === 'yield';
+  // yields are shown in basis points of the yield level, everything else in %
+  const bp = (pct: number) => Math.round((snap.price * pct) / 100 * 100);
+  const mv = (pct: number) => (isYield ? `${bp(pct) >= 0 ? '+' : ''}${bp(pct)} bp` : fmtPct(pct));
+  const level = isYield ? `${snap.price.toFixed(3)}%` : asset.id === 'XAU' || asset.id === 'XAG' ? `$${fmtNum(snap.price)}` : fmtNum(snap.price);
+  const verb = hit.pct >= 0 ? (isYield ? 'rose' : 'rose') : 'fell';
+  const size = isYield ? `${Math.abs(bp(hit.pct))} bp` : `${Math.abs(hit.pct).toFixed(Math.abs(hit.pct) >= 10 ? 1 : 2)}%`;
   const headline =
     hit.window === 'level' || hit.window === 'circuit'
-      ? `${asset.name}: ${hit.label}`
-      : `${asset.name} ${dir} ${mag}% ${hit.label}`;
-  const m = ev.moves;
-  const parts = [`${asset.name} at ${fmtNum(snap.price)}`];
-  if (snap.prevClose) parts[0] += ` (${fmtPct(m.session ?? 0)} vs prev close ${fmtNum(snap.prevClose)})`;
+      ? `${asset.name}: ${hit.label} (${level})`
+      : `${asset.name} ${verb} ${size} ${WIN_TEXT[hit.window] ?? hit.window} to ${level}`;
   const sub: string[] = [];
-  if (m.m15 != null) sub.push(`15m ${fmtPct(m.m15)}`);
-  if (m.h1 != null) sub.push(`1h ${fmtPct(m.h1)}`);
-  const what = parts[0] + (sub.length ? `. ${sub.join(', ')}.` : '.') + confirmNote;
-  const kind = asset.cls === 'vol' || hit.window === 'level' ? 'vol' : asset.cls === 'crypto' || asset.cls === 'crypto_total' ? 'crypto' : 'price';
+  if (m.m15 != null) sub.push(`15m ${mv(m.m15)}`);
+  if (m.h1 != null) sub.push(`1h ${mv(m.h1)}`);
+  if (m.session != null) sub.push(`day ${mv(m.session)}`);
+  const what = `${asset.name} ${level}${sub.length ? ' · ' + sub.join(' · ') : ''}.${confirmNote}`;
+  const gold = priceGoldImpact(asset, hit.severity, hit.pct);
+  const kind = asset.cls === 'vol' || hit.window === 'level' ? 'vol' : 'price';
   const bucket = Math.floor(nowMs / (10 * 60_000));
   return {
     dedupeKey: `price:${asset.id}:${hit.window}:${hit.severity}:${bucket}`,
-    kind: kind === 'crypto' ? 'price' : kind,
+    kind,
     severity: hit.severity,
     headline,
     what,
-    impact: `${asset.id} ${dir === 'down' ? 'weakness' : 'strength'} → ${dir === 'down' ? asset.hintDown : asset.hintUp}`,
+    impact: null,
     source: snap.source,
     sourceTime: snap.ts * 1000,
     assetIds: [asset.id],
+    gold,
     payload: { window: hit.window, pct: hit.pct, price: snap.price, moves: ev.moves },
   };
 }

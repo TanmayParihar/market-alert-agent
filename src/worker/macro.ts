@@ -1,10 +1,19 @@
 import type { MacroEventRow } from '../types';
-import { buildHeadsUp, buildResult, computeBls, expectedRefMonth, matchRule } from '../core/macro';
+import { buildHeadsUp, buildResult, computeBls, eventGoldBase, expectedRefMonth, matchRule } from '../core/macro';
 import { fetchBlsSeries } from '../providers/bls';
 import { extractWithLlm, type LlmUsage } from '../llm/score';
 import { errMsg } from '../util/http';
 import { sanitize } from '../util/text';
 import { emit, setKv, type Ctx } from './ctx';
+import { goldRoute } from '../core/gold';
+import type { AlertCandidate } from '../types';
+
+/** heads-ups/results below the digest threshold are not sent (e.g. BoE for a gold trader) */
+function emitMacro(ctx: Ctx, c: AlertCandidate): void {
+  const r = goldRoute(c.gold?.impact ?? 0, ctx.cfg);
+  if (r === 'ignore') return;
+  emit(ctx, c, r === 'instant' ? 'pending' : 'digest_pending', r === 'digest' ? `gold impact ${c.gold?.impact}%: collected for the digest` : null);
+}
 
 type EventUpdate = Partial<MacroEventRow> & { id: string };
 
@@ -21,7 +30,7 @@ export async function runMacro(ctx: Ctx): Promise<EventUpdate[]> {
   for (const ev of watched) {
     const t = Date.parse(ev.event_time);
     if (ev.status === 'scheduled' && now >= t - cfg.macro.headsUpMinutes * 60_000 && now < t) {
-      emit(ctx, buildHeadsUp(ev, matchRule(cfg, ev.title, ev.country), (ev.meta ?? {}) as any, now), 'pending');
+      emitMacro(ctx, buildHeadsUp(ev, matchRule(cfg, ev.title, ev.country), (ev.meta ?? {}) as any, now));
       updates.push({ id: ev.id, status: 'headsup_sent' });
     }
   }
@@ -52,7 +61,7 @@ export async function runMacro(ctx: Ctx): Promise<EventUpdate[]> {
           const r = rule?.resolver ?? ev.resolver!;
           const res = computeBls(data[r.series!] ?? [], r.transform ?? 'mom', expectedRefMonth(Date.parse(ev.event_time)));
           if (res) {
-            emit(ctx, buildResult(ev, rule, res.text, null, now), 'pending');
+            emitMacro(ctx, buildResult(ev, rule, res.text, null, now, (ev.meta ?? {}) as any));
             updates.push({ id: ev.id, status: 'result_sent', actual: res.text, attempts: ev.attempts + 1 });
             resolved.add(ev.id);
           }
@@ -89,7 +98,7 @@ export async function runMacro(ctx: Ctx): Promise<EventUpdate[]> {
         try { j = out.text ? JSON.parse(out.text.slice(out.text.indexOf('{'), out.text.lastIndexOf('}') + 1)) : null; } catch { /* ignore */ }
         const actual = typeof j?.actual === 'string' ? j.actual.trim() : '';
         if (j?.found === true && NUM_OK.test(actual) && actual.length <= 12) {
-          emit(ctx, buildResult(llmEv, rule, actual, typeof j.note === 'string' ? j.note : 'Figure extracted from news coverage; verify at the source.', now, (llmEv.meta ?? {}) as any), 'pending');
+          emitMacro(ctx, buildResult(llmEv, rule, actual, typeof j.note === 'string' ? j.note : 'Figure extracted from news coverage; verify at the source.', now, (llmEv.meta ?? {}) as any));
           updates.push({ id: llmEv.id, status: 'result_sent', actual, attempts: llmEv.attempts + 1 });
           resolved.add(llmEv.id);
         }
@@ -106,11 +115,13 @@ export async function runMacro(ctx: Ctx): Promise<EventUpdate[]> {
     if (attempts >= offsets.length) {
       updates.push({ id: ev.id, status: 'result_missed', attempts });
       if (!ev.approx) {
-        emit(ctx, {
+        const { base } = eventGoldBase(ev, matchRule(cfg, ev.title, ev.country), (ev.meta ?? {}) as any);
+        emitMacro(ctx, {
           dedupeKey: `macro:${ev.id}:missed`, kind: 'macro', severity: 'MEDIUM', headline: `${ev.title}: result not auto-captured`,
+          gold: { impact: base, direction: 'unclear', reason: 'The figure is out: check it at the source; gold may already be reacting.' },
           what: `Could not read the actual figure automatically within 30 minutes of the release${ev.forecast ? ` (forecast ${ev.forecast})` : ''}. Check the source directly.`,
-          impact: 'Informational only.', source: 'Agent', sourceTime: now, assetIds: [], payload: { eventId: ev.id },
-        }, 'pending');
+          impact: null, source: 'Agent', sourceTime: now, assetIds: [], payload: { eventId: ev.id },
+        });
       }
     } else {
       updates.push({ id: ev.id, attempts });

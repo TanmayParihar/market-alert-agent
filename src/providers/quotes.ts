@@ -171,3 +171,42 @@ export async function fetchTotalCap(asset: AssetDef, nowSec: number, o: ReqOpts)
     return { id: asset.id, price: cap, prevClose: chg !== null ? cap / (1 + chg / 100) : null, ts: nowSec, source: 'CoinGecko' };
   }
 }
+
+// ---------------------------------------------------------------- Real-time spot metals
+/** Swissquote public live quotes (keyless, real-time spot bid/ask). One call per instrument. */
+export function parseSwissquote(json: any, asset: AssetDef): Snapshot | null {
+  const first = Array.isArray(json) ? json[0] : null;
+  const p = first?.spreadProfilePrices?.[0];
+  const bid = num(p?.bid), ask = num(p?.ask), ts = num(first?.ts);
+  if (bid === null || ask === null || ts === null) return null;
+  return { id: asset.id, price: (bid + ask) / 2, prevClose: null, ts: Math.floor(ts / 1000), source: 'Swissquote (live)' };
+}
+
+export async function fetchSwissquote(assets: AssetDef[], o: ReqOpts): Promise<Map<string, Snapshot>> {
+  const out = new Map<string, Snapshot>();
+  let lastErr: unknown;
+  await Promise.all(assets.filter((a) => a.swissquote).map(async (a) => {
+    try {
+      const s = parseSwissquote(await getJson(`https://forex-data-feed.swissquote.com/public-quotes/bboquotes/instrument/${a.swissquote}`, o), a);
+      if (s) out.set(a.id, s);
+    } catch (e) { lastErr = e; }
+  }));
+  if (!out.size && lastErr) throw lastErr;
+  return out;
+}
+
+/** gold-api.com (keyless spot). Fallback only. */
+export async function fetchGoldApi(assets: AssetDef[], nowSec: number, o: ReqOpts): Promise<Map<string, Snapshot>> {
+  const out = new Map<string, Snapshot>();
+  let lastErr: unknown;
+  await Promise.all(assets.filter((a) => a.goldapi).map(async (a) => {
+    try {
+      const j = await getJson(`https://api.gold-api.com/price/${a.goldapi}`, o);
+      const price = num(j?.price);
+      const t = Date.parse(j?.updatedAt);
+      if (price !== null) out.set(a.id, { id: a.id, price, prevClose: null, ts: Number.isFinite(t) ? Math.floor(t / 1000) : nowSec, source: 'gold-api.com' });
+    } catch (e) { lastErr = e; }
+  }));
+  if (!out.size && lastErr) throw lastErr;
+  return out;
+}

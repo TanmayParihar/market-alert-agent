@@ -3,7 +3,7 @@ import { fmtNum } from '../core/priceTriggers';
 import { formatIST, IST } from '../util/time';
 import { sanitize } from '../util/text';
 
-export interface DigestLow { created_at: string; headline: string; kind: string; asset_ids: string[] }
+export interface DigestLow { created_at: string; headline: string; kind: string; asset_ids: string[]; payload?: { gold?: { impact?: number; direction?: string } } }
 
 export interface DigestInput {
   kind: 'india' | 'us';
@@ -21,24 +21,22 @@ export interface DigestInput {
 
 const GROUPS: Record<'india' | 'us', Array<{ label: string; ids: string[] }>> = {
   india: [
+    { label: 'Gold & drivers', ids: ['XAU', 'XAG', 'DXY', 'US10Y', 'VIX'] },
     { label: 'US close', ids: ['SPX', 'NDX', 'DJI'] },
-    { label: 'Volatility', ids: ['VIX', 'INDIAVIX'] },
-    { label: 'Commodities', ids: ['GOLD', 'SILVER', 'CRUDE', 'NATGAS'] },
-    { label: 'FX', ids: ['USDINR', 'DXY'] },
-    { label: 'Crypto (24h)', ids: ['BTC', 'ETH', 'SOL', 'CRYPTO_TOTAL'] },
+    { label: 'Oil & FX', ids: ['CRUDE', 'USDINR'] },
     { label: 'India (last close)', ids: ['NIFTY', 'SENSEX', 'BANKNIFTY'] },
+    { label: 'Crypto (24h)', ids: ['BTC', 'ETH'] },
   ],
   us: [
+    { label: 'Gold & drivers', ids: ['XAU', 'XAG', 'DXY', 'US10Y', 'VIX'] },
     { label: 'India close', ids: ['NIFTY', 'SENSEX', 'BANKNIFTY'] },
-    { label: 'Volatility', ids: ['VIX', 'INDIAVIX'] },
-    { label: 'Commodities', ids: ['GOLD', 'SILVER', 'CRUDE', 'NATGAS'] },
-    { label: 'FX', ids: ['DXY', 'USDINR'] },
-    { label: 'Crypto (24h)', ids: ['BTC', 'ETH', 'SOL', 'CRYPTO_TOTAL'] },
-    { label: 'US (last close / futures pre-open)', ids: ['SPX', 'NDX', 'DJI'] },
+    { label: 'Oil & FX', ids: ['CRUDE', 'USDINR'] },
+    { label: 'US (last close)', ids: ['SPX', 'NDX', 'DJI'] },
+    { label: 'Crypto (24h)', ids: ['BTC', 'ETH'] },
   ],
 };
 
-const short: Record<string, string> = { SPX: 'S&P', NDX: 'Nasdaq', DJI: 'Dow', NIFTY: 'Nifty', SENSEX: 'Sensex', BANKNIFTY: 'BankNifty', VIX: 'VIX', INDIAVIX: 'IndiaVIX', GOLD: 'Gold', SILVER: 'Silver', CRUDE: 'Crude', NATGAS: 'NatGas', USDINR: 'USD/INR', DXY: 'DXY', BTC: 'BTC', ETH: 'ETH', SOL: 'SOL', CRYPTO_TOTAL: 'Total' };
+const short: Record<string, string> = { SPX: 'S&P', NDX: 'Nasdaq', DJI: 'Dow', NIFTY: 'Nifty', SENSEX: 'Sensex', BANKNIFTY: 'BankNifty', VIX: 'VIX', INDIAVIX: 'IndiaVIX', XAU: 'Gold', XAG: 'Silver', US10Y: 'US10Y', CRUDE: 'Crude', NATGAS: 'NatGas', USDINR: 'USD/INR', DXY: 'DXY', BTC: 'BTC', ETH: 'ETH', SOL: 'SOL', CRYPTO_TOTAL: 'Total' };
 
 function move(s: Snapshot | undefined): string | null {
   if (!s) return null;
@@ -73,12 +71,17 @@ export function buildDigest(i: DigestInput): string {
     if (parts.length) lines.push(`${g.label}: ${parts.join(' · ')}`);
   }
   const lv = (id: string) => i.snaps.get(id)?.price;
-  if (lv('VIX') || lv('INDIAVIX')) lines.push(`Levels: VIX ${lv('VIX') ? fmtNum(lv('VIX')!) : 'n/a'} · India VIX ${lv('INDIAVIX') ? fmtNum(lv('INDIAVIX')!) : 'n/a'} · USD/INR ${lv('USDINR') ? fmtNum(lv('USDINR')!) : 'n/a'}`);
+  lines.push(`Levels: Gold $${lv('XAU') ? fmtNum(lv('XAU')!) : 'n/a'} · DXY ${lv('DXY') ? fmtNum(lv('DXY')!) : 'n/a'} · US10Y ${lv('US10Y') ? lv('US10Y')!.toFixed(3) + '%' : 'n/a'} · VIX ${lv('VIX') ? fmtNum(lv('VIX')!) : 'n/a'} · USD/INR ${lv('USDINR') ? fmtNum(lv('USDINR')!) : 'n/a'}`);
   if (i.missing.length) lines.push(`(no data: ${i.missing.join(', ')})`);
 
-  lines.push('', `⚪ LOW items since last digest (${i.low.length}):`);
+  lines.push('', `📋 Lower gold-impact items since last digest (${i.low.length}):`);
   if (!i.low.length) lines.push('• none');
-  for (const l of i.low.slice(0, i.cfg.digest.maxLowItems)) lines.push(`• ${formatIST(Date.parse(l.created_at), nowMs).replace(' IST', '')} ${sanitize(l.headline, 90)}`);
+  const lows = [...i.low].sort((x, y) => (y.payload?.gold?.impact ?? 0) - (x.payload?.gold?.impact ?? 0));
+  for (const l of lows.slice(0, i.cfg.digest.maxLowItems)) {
+    const g = l.payload?.gold;
+    const tag = g?.impact !== undefined ? `[${g.impact}%${g.direction === 'bullish' ? '▲' : g.direction === 'bearish' ? '▼' : ''}] ` : '';
+    lines.push(`• ${tag}${formatIST(Date.parse(l.created_at), nowMs).replace(' IST', '')} ${sanitize(l.headline, 90)}`);
+  }
   if (i.low.length > i.cfg.digest.maxLowItems) lines.push(`• +${i.low.length - i.cfg.digest.maxLowItems} more (see history)`);
 
   lines.push('', 'Macro in next 24h (IST):');

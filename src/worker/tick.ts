@@ -1,8 +1,9 @@
-import type { AlertCandidate, AlertRow, AlertUpdate, AssetState, AgentConfig, Env, MacroEventRow, Store, TickState } from '../types';
+import type { GoldImpact, AlertCandidate, AlertRow, AlertUpdate, AssetState, AgentConfig, Env, MacroEventRow, Store, TickState } from '../types';
 import { decideCooldown } from '../core/cooldown';
 import { buildPriceCandidate, evaluatePrice, type PriceHit } from '../core/priceTriggers';
 import { rank } from '../core/severity';
 import { sigmaFor } from '../core/thresholds';
+import { goldRoute } from '../core/gold';
 import { confirms, fetchPrices, fetchSecondary } from '../providers/prices';
 import { deliver, type DeliverItem, type WaState } from '../notify/router';
 import type { ChannelIO } from '../notify/channels';
@@ -124,11 +125,11 @@ async function section(ctx: Ctx, name: string, fn: () => Promise<unknown>): Prom
   }
 }
 
-export function toDeliverItem(r: Pick<AlertRow, 'id' | 'severity' | 'headline' | 'what' | 'impact' | 'source' | 'source_time' | 'payload' | 'attempts'>): DeliverItem {
-  const p = (r.payload ?? {}) as { forceBoth?: boolean; marker?: string };
+export function toDeliverItem(r: Pick<AlertRow, 'id' | 'kind' | 'severity' | 'headline' | 'what' | 'impact' | 'source' | 'source_time' | 'payload' | 'attempts'>): DeliverItem {
+  const p = (r.payload ?? {}) as { forceBoth?: boolean; marker?: string; gold?: GoldImpact };
   return {
     id: r.id, severity: r.severity, forceBoth: p.forceBoth === true, priorAttempts: r.attempts ?? 0,
-    msg: { severity: r.severity, headline: r.headline, what: r.what, impact: r.impact, source: r.source, sourceTime: r.source_time ? Date.parse(r.source_time) : null, marker: p.marker },
+    msg: { severity: r.severity, headline: r.headline, what: r.what, impact: r.impact, source: r.source, sourceTime: r.source_time ? Date.parse(r.source_time) : null, marker: p.marker, gold: p.gold, kind: r.kind },
   };
 }
 
@@ -165,7 +166,7 @@ async function runPrices(ctx: Ctx): Promise<AssetState[]> {
       confirmsUsed++;
       const sec = await fetchSecondary(asset, snap.source, Math.floor(now / 1000), ctx.o).catch(() => null);
       if (!sec) note = ' Single data source (could not cross-check).';
-      else if (hit.window !== 'level' && !confirms(ev.moves.session ?? hit.pct, sec)) {
+      else if (hit.window !== 'level' && !confirms(ev.moves.session ?? hit.pct, sec, snap.prevClose)) {
         hit = { ...hit, severity: 'MEDIUM' };
         note = ` NOT confirmed by ${sec.source} (treat with care).`;
       } else note = ` Confirmed by ${sec.source}.`;
@@ -178,12 +179,15 @@ async function runPrices(ctx: Ctx): Promise<AssetState[]> {
       cooldownMin: cfg.cooldownMin, sigmaDaily, extensionSigma: cfg.sessionExtensionSigma,
     });
     const last = out[out.length - 1];
+    const route = goldRoute(cand.gold!.impact, cfg);
+    if (route === 'ignore') continue; // e.g. Nifty / India VIX / crypto moves: < digestMin gold impact, not worth a message
     if (!d.allow) {
-      if (hit.severity !== 'LOW') emitSuppressed(ctx, cand, d.reason);
+      if (route === 'instant') emitSuppressed(ctx, cand, d.reason);
       continue;
     }
     last.last_alert = { severity: hit.severity, at: now, pct: hit.pct, window: hit.window };
-    emit(ctx, cand, hit.severity === 'LOW' ? 'digest_pending' : 'pending', hit.severity === 'LOW' ? 'LOW: collected for the next digest' : d.reason === 'escalation' ? 'escalation broke through cooldown' : null);
+    emit(ctx, cand, route === 'instant' ? 'pending' : 'digest_pending',
+      route === 'digest' ? `gold impact ${cand.gold!.impact}%: collected for the digest` : d.reason === 'escalation' ? 'bigger move broke through cooldown' : null);
   }
   return out;
 }

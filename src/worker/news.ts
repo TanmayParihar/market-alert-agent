@@ -1,7 +1,8 @@
-import type { AlertCandidate, FeedDef, FeedState, NewsRow, Severity } from '../types';
+import type { GoldImpact, AlertCandidate, FeedDef, FeedState, NewsRow, Severity } from '../types';
 import { findCluster, itemId, normalizeTitle, type ClusterRef } from '../core/dedupe';
 import { looksRelevant, scoreByKeywords, type ScoredHeadline } from '../core/keywords';
 import { routeNews } from '../core/newsRoute';
+import { severityFromImpact } from '../core/gold';
 import { parseFeed, type RssItem } from '../providers/rss';
 import { scoreBatch, llmUsagePct, type HeadlineIn, type LlmUsage } from '../llm/score';
 import { errMsg, request } from '../util/http';
@@ -16,10 +17,13 @@ interface Pooled { id: string; feed: FeedDef; item: RssItem; title: string; sour
 
 const ARROW = { up: '↑', down: '↓', mixed: '↕' } as const;
 
-function impactLine(ctx: Ctx, s: ScoredHeadline): string {
-  const names = new Map(ctx.cfg.assets.map((a) => [a.id, a.id]));
-  const parts = s.affected_assets.slice(0, 6).map((a) => `${names.get(a) ?? a} ${ARROW[s.likely_direction[a] ?? 'mixed']}`);
-  return parts.length ? `${parts.join(', ')} (likely direction, not a forecast)` : 'No specific watched asset identified; watch broad risk sentiment.';
+const SHORT: Record<string, string> = { XAU: 'Gold', XAG: 'Silver', DXY: 'Dollar', US10Y: 'US 10Y yield', SPX: 'S&P 500', NDX: 'Nasdaq', DJI: 'Dow', VIX: 'VIX',
+  CRUDE: 'Oil', NATGAS: 'Nat gas', USDINR: 'USD/INR', NIFTY: 'Nifty', SENSEX: 'Sensex', BANKNIFTY: 'Bank Nifty', INDIAVIX: 'India VIX', BTC: 'BTC', ETH: 'ETH', SOL: 'SOL', CRYPTO_TOTAL: 'Crypto' };
+
+/** "Dollar ↓ · US 10Y yield ↓ · S&P 500 ↑" (gold itself is in the headline line, so it is left out here) */
+function relatedLine(s: ScoredHeadline): string | null {
+  const parts = s.affected_assets.filter((a) => a !== 'XAU').slice(0, 5).map((a) => `${SHORT[a] ?? a} ${ARROW[s.likely_direction[a] ?? 'mixed']}`);
+  return parts.length ? `Also moves: ${parts.join(' · ')}` : null;
 }
 
 export async function runNews(ctx: Ctx): Promise<{ feedStates: FeedState[]; newsRows: NewsRow[] }> {
@@ -88,7 +92,7 @@ export async function runNews(ctx: Ctx): Promise<{ feedStates: FeedState[]; news
   } catch (e) {
     ctx.errors.push(`recentNews: ${errMsg(e)}`);
   }
-  const watch: Record<string, { sources: string[]; headline: string; reason: string; assets: string[]; dir: Record<string, 'up' | 'down' | 'mixed'>; at: number; published: number }> = { ...(ctx.kv.watch_clusters ?? {}) };
+  const watch: Record<string, { sources: string[]; headline: string; reason: string; assets: string[]; dir: Record<string, 'up' | 'down' | 'mixed'>; at: number; published: number; gold?: GoldImpact; what?: string }> = { ...(ctx.kv.watch_clusters ?? {}) };
   for (const [k, v] of Object.entries(watch)) if (now - v.at > 6 * 3600_000) delete watch[k];
   let watchChanged = false;
 
@@ -108,12 +112,13 @@ export async function runNews(ctx: Ctx): Promise<{ feedStates: FeedState[]; news
         if (!w.sources.includes(p.source)) w.sources.push(p.source);
         watchChanged = true;
         if (w.sources.length >= 2) {
+          const g = w.gold ?? { impact: 90, direction: 'unclear' as const, reason: w.reason };
           emit(ctx, {
-            dedupeKey: `news:${m.cluster_id}:WORLD_ENDING`, kind: 'news', severity: 'WORLD_ENDING', headline: w.headline,
-            what: `${w.reason} Now corroborated by ${w.sources.slice(0, 3).join(', ')}.`,
-            impact: `${w.assets.map((a) => `${a} ${ARROW[w.dir[a] ?? 'mixed']}`).join(', ') || 'broad risk assets'} (likely direction, not a forecast)`,
-            source: w.sources.join(' + '), sourceTime: w.published, assetIds: w.assets, payload: { cluster: m.cluster_id, escalation: true },
-          }, 'pending', 'escalated: second publisher corroborated');
+            dedupeKey: `news:${m.cluster_id}:confirmed`, kind: 'news', severity: severityFromImpact(g.impact), headline: w.headline,
+            what: `${w.what ?? w.reason} Now confirmed by ${w.sources.slice(0, 3).join(' and ')}.`,
+            impact: relatedLine({ affected_assets: w.assets, likely_direction: w.dir } as ScoredHeadline),
+            source: w.sources.join(' + '), sourceTime: w.published, assetIds: w.assets, gold: g, payload: { cluster: m.cluster_id, escalation: true },
+          }, 'pending', 'confirmed by a second publisher: full gold impact');
           delete watch[m.cluster_id];
         }
       }
@@ -152,27 +157,27 @@ export async function runNews(ctx: Ctx): Promise<{ feedStates: FeedState[]; news
     setKv(ctx, 'llm', usage);
   }
 
-  // ---- route
+  // ---- route by GOLD IMPACT
   const hour = new Date(now).toISOString().slice(0, 13);
   let burst = ctx.kv.news_burst?.hour === hour ? ctx.kv.news_burst.n : 0;
   for (const p of fresh) {
     const { s, scorer } = scored.get(p.id)!;
-    newsRows.push(toNewsRow(p, p.cluster, s.is_market_moving, s.severity, scorer, { ...s }));
-    if (s.severity === 'NONE') continue;
+    newsRows.push(toNewsRow(p, p.cluster, s.gold_impact >= cfg.gold.digestMin, s.severity, scorer, { ...s }));
     const ageMin = p.item.published ? (now - p.item.published) / 60000 : null;
-    const route = routeNews({ severity: s.severity, trust: p.feed.trust, distinctSources: 1, ageMin, mediumThisHour: burst }, cfg);
+    const route = routeNews({ goldImpact: s.gold_impact, trust: p.feed.trust, distinctSources: 1, ageMin, midThisHour: burst }, cfg);
     if (route.status === 'ignore') continue;
+    const gold: GoldImpact = { impact: route.goldImpact, direction: s.gold_direction, reason: s.gold_reason };
     const cand: AlertCandidate = {
-      dedupeKey: `news:${p.cluster}:${route.severity}`, kind: 'news', severity: route.severity,
+      dedupeKey: `news:${p.cluster}`, kind: 'news', severity: severityFromImpact(route.goldImpact),
       headline: p.title,
-      what: `${s.one_line_reason}${p.source ? ` (${p.source})` : ''}`,
-      impact: impactLine(ctx, s), source: p.source, sourceTime: p.item.published ?? now, assetIds: s.affected_assets,
+      what: s.one_line_reason || sanitize(p.item.summary, 220),
+      impact: relatedLine(s), source: p.source, sourceTime: p.item.published ?? now, assetIds: s.affected_assets, gold,
       payload: { cluster: p.cluster, scorer, url: p.item.link || undefined },
     };
     emit(ctx, cand, route.status, route.reason);
-    if (route.status === 'pending' && route.severity === 'MEDIUM') burst++;
+    if (route.status === 'pending' && route.goldImpact < 70) burst++;
     if (route.awaitingCorroboration) {
-      watch[p.cluster] = { sources: [p.source], headline: p.title, reason: s.one_line_reason, assets: s.affected_assets, dir: s.likely_direction, at: now, published: p.item.published ?? now };
+      watch[p.cluster] = { sources: [p.source], headline: p.title, reason: s.gold_reason, what: s.one_line_reason, assets: s.affected_assets, dir: s.likely_direction, at: now, published: p.item.published ?? now, gold: { ...gold, impact: s.gold_impact } };
       watchChanged = true;
     }
   }

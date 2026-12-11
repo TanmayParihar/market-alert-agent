@@ -59,6 +59,13 @@ describe('keyword fallback scorer', () => {
     expect(scoreByKeywords('SEC sues crypto exchange over unregistered securities').severity).toBe('MEDIUM');
     expect(scoreByKeywords('RBI cuts repo rate by 25 bps').severity).toBe('MEDIUM');
   });
+  it('estimates gold impact: war and Fed high, crypto and corporate near zero', () => {
+    expect(scoreByKeywords('Russia declares war on NATO member Poland')).toMatchObject({ gold_impact: 90, gold_direction: 'bullish' });
+    expect(scoreByKeywords('Gold hits record high as dollar slides').gold_impact).toBeGreaterThanOrEqual(70);
+    expect(scoreByKeywords('Powell says Fed in no hurry to cut').gold_impact).toBeGreaterThanOrEqual(60);
+    expect(scoreByKeywords('SEC sues crypto exchange over unregistered securities').gold_impact).toBeLessThan(15);
+    expect(scoreByKeywords('Tech giant appoints new CEO').gold_impact).toBe(0);
+  });
   it('ignores ordinary headlines', () => {
     expect(scoreByKeywords('Gold prices edge higher in quiet trade').severity).toBe('NONE');
     expect(scoreByKeywords('Company X reports quarterly earnings').is_market_moving).toBe(false);
@@ -70,27 +77,29 @@ describe('keyword fallback scorer', () => {
   });
 });
 
-describe('news routing rules', () => {
+describe('news routing by gold impact', () => {
   const r = (o: Partial<Parameters<typeof routeNews>[0]>) =>
-    routeNews({ severity: 'MEDIUM', trust: 'media', distinctSources: 1, ageMin: 5, mediumThisHour: 0, ...o }, config);
+    routeNews({ goldImpact: 50, trust: 'media', distinctSources: 1, ageMin: 5, midThisHour: 0, ...o }, config);
 
-  it('NONE is ignored, LOW goes to the digest, MEDIUM+ is instant', () => {
-    expect(r({ severity: 'NONE' }).status).toBe('ignore');
-    expect(r({ severity: 'LOW' }).status).toBe('digest_pending');
-    expect(r({ severity: 'MEDIUM' }).status).toBe('pending');
-    expect(r({ severity: 'HIGH' }).status).toBe('pending');
+  it('< 15% is ignored, 15-39% goes to the digest, 40%+ is instant', () => {
+    expect(r({ goldImpact: 2 }).status).toBe('ignore');
+    expect(r({ goldImpact: 14 }).status).toBe('ignore');
+    expect(r({ goldImpact: 15 }).status).toBe('digest_pending');
+    expect(r({ goldImpact: 39 }).status).toBe('digest_pending');
+    expect(r({ goldImpact: 40 }).status).toBe('pending');
+    expect(r({ goldImpact: 100, trust: 'official' }).status).toBe('pending');
   });
   it('stale stories never alert instantly', () => {
-    expect(r({ severity: 'HIGH', ageMin: 300 })).toMatchObject({ status: 'digest_pending' });
+    expect(r({ goldImpact: 90, ageMin: 300 })).toMatchObject({ status: 'digest_pending' });
   });
-  it('single-source WORLD-ENDING is capped to HIGH until corroborated', () => {
-    expect(r({ severity: 'WORLD_ENDING' })).toMatchObject({ status: 'pending', severity: 'HIGH', awaitingCorroboration: true });
-    expect(r({ severity: 'WORLD_ENDING', distinctSources: 2 })).toMatchObject({ severity: 'WORLD_ENDING', awaitingCorroboration: false });
-    expect(r({ severity: 'WORLD_ENDING', trust: 'official' })).toMatchObject({ severity: 'WORLD_ENDING' });
+  it('a single unverified source is capped at 80% until a second publisher confirms', () => {
+    expect(r({ goldImpact: 95 })).toMatchObject({ status: 'pending', goldImpact: 80, awaitingCorroboration: true });
+    expect(r({ goldImpact: 95, distinctSources: 2 })).toMatchObject({ goldImpact: 95, awaitingCorroboration: false });
+    expect(r({ goldImpact: 100, trust: 'official' })).toMatchObject({ goldImpact: 100, awaitingCorroboration: false });
   });
-  it('MEDIUM burst cap demotes to digest but never HIGH', () => {
-    expect(r({ severity: 'MEDIUM', mediumThisHour: config.news.maxMediumPerHour }).status).toBe('digest_pending');
-    expect(r({ severity: 'HIGH', mediumThisHour: 99 }).status).toBe('pending');
+  it('40-69% burst cap demotes to digest; 70%+ is never throttled', () => {
+    expect(r({ goldImpact: 50, midThisHour: config.gold.maxMidPerHour }).status).toBe('digest_pending');
+    expect(r({ goldImpact: 75, midThisHour: 99 }).status).toBe('pending');
   });
 });
 
