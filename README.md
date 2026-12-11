@@ -46,7 +46,7 @@ US CPI (m/m): 0.5%, ABOVE forecast      (full headline, never cut)
 
 - **Scale:** FOMC 100 %, US CPI 90 %, war between major powers 90 %, NFP 85 %, big dollar / US-yield move 75 %, Middle-East escalation 60-70 %, central-bank gold buying 55 %, oil shock 35 %, US stock sell-off 30 %, RBI 15 %, India stocks / crypto 5 %, a CEO change ~0 %. News is scored by the LLM against these anchors (keyword estimate if the LLM is down); price moves use each asset's gold link (`gold.weight` in `agent.config.ts`); macro events use `goldImpact` per event, scaled by the surprise.
 - **Routing:** >= 40 % instant, 15-39 % digest, < 15 % not sent (all thresholds in `config.gold`). One message per alert, highest impact first.
-- **Speed:** gold is now SPOT XAU/USD from CNBC + Swissquote (real-time; the futures quote used before was ~10 min delayed); the US 10-year yield was added; news feeds were re-chosen by measured lag (investingLive/ForexLive, FXStreet, the Fed's own feed every minute; slow or dead feeds removed). Each message shows how old the news was when it reached you.
+- **Speed:** gold is now SPOT XAU/USD from CNBC + Swissquote (real-time; the futures quote used before was ~10 min delayed); the US 10-year yield was added; news feeds were re-chosen by measured lag (investingLive/ForexLive, CNBC and the Fed's own feed every minute; FXStreet blocks Cloudflare so it is not used; slow or dead feeds removed). Each message shows how old the news was when it reached you.
 
 ## 1. Verified free-tier limits and how much headroom the design leaves
 

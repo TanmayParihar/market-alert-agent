@@ -205,13 +205,6 @@ export const config: AgentConfig = {
       hintDown: 'BTC/ETH likely lower; high-beta alts weaker',
       hintUp: 'BTC/ETH likely higher; high-beta alts firm',
     },
-    {
-      id: 'CRYPTO_TOTAL', name: 'Crypto total market cap', cls: 'crypto_total', region: 'GLOBAL',
-      gold: { weight: 8, sign: 0 },
-      dailyVolPct: 2.8, tradingMinutes: 1440, maxStaleMin: 15,
-      hintDown: 'broad crypto sell-off: BTC/ETH/SOL lower',
-      hintUp: 'broad crypto rally: BTC/ETH/SOL higher',
-    },
   ],
 
   // ---------------------------------------------------------------------------------------------
@@ -257,11 +250,10 @@ export const config: AgentConfig = {
     maxMediumPerHour: 8,
     // Chosen for GOLD trading and SPEED. Measured publish->seen lag (Dec 2026): Fed <1 min, CBS/Mint/ABC ~4 min, CNBC ~6 min,
     // while BBC World / Sky News listed stories 100+ min late and MarketWatch "real-time" had been dead for a year: all dropped.
-    // Google News is not used (HTTP 503 from Cloudflare). Crypto/SEC feeds dropped: ~0 % gold relevance.
+    // Google News (HTTP 503) and FXStreet (HTTP 429) block Cloudflare, so they are not used. Crypto/SEC feeds dropped: ~0 % gold relevance.
     feeds: [
       // --- every minute: fastest and most gold-relevant
       { id: 'investinglive', name: 'investingLive (ForexLive)', kind: 'targeted', trust: 'media', everyMin: 1, url: 'https://investinglive.com/feed/news' },
-      { id: 'fxstreet', name: 'FXStreet', kind: 'targeted', trust: 'media', everyMin: 1, url: 'https://www.fxstreet.com/rss' },
       { id: 'fed-press', name: 'Federal Reserve', kind: 'official', trust: 'official', everyMin: 1, url: 'https://www.federalreserve.gov/feeds/press_all.xml' },
       { id: 'cnbc-top', name: 'CNBC', kind: 'general', trust: 'media', everyMin: 1, url: 'https://www.cnbc.com/id/100003114/device/rss/rss.html' },
       { id: 'cbs-world', name: 'CBS News World', kind: 'general', trust: 'media', everyMin: 1, url: 'https://www.cbsnews.com/latest/rss/world' },
